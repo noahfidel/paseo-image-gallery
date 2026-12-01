@@ -102,6 +102,18 @@ describe("materializedFrom", () => {
     const links = run([read("/work/clip.webm"), msg("vid", "mp4")]);
     expect(links.get("/tmp/paseo-attachments-x/vid.mp4")).toEqual(["/work/clip.webm"]);
   });
+  const shot = (name: string, input: unknown) => ({
+    item: { type: "tool_call", name, detail: { type: "unknown", input } },
+  });
+  it("links a copy to the file a screenshot call saved", () => {
+    const entries = [shot("mcp__playwright__browser_take_screenshot", { filename: "/work/shot.png" }), msg("abc")];
+    expect(run(entries).get("/tmp/paseo-attachments-x/abc.png")).toEqual(["/work/shot.png"]);
+  });
+  it("ignores a screenshot call without a path or with a non-media filename", () => {
+    expect(run([shot("mcp__paseo__browser_screenshot", { browserId: "b1" }), msg("a")]).size).toBe(0);
+    expect(run([shot("mcp__playwright__browser_take_screenshot", { filename: "/work/log.txt" }), msg("b")]).size).toBe(0);
+    expect(run([shot("mcp__other__navigate", { filename: "/work/a.png" }), msg("c")]).size).toBe(0);
+  });
   it("ignores non-image reads, non-read tool calls and attachment copies as sources", () => {
     const shell = { item: { type: "tool_call", name: "Bash", detail: { type: "shell", filePath: "/work/a.png" } } };
     expect(run([read("/work/notes.txt"), msg("a")]).size).toBe(0);

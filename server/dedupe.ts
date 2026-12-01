@@ -40,6 +40,25 @@ function copiesIn(item: TimelineItem, cwd: string, home: string): string[] {
 }
 
 /**
+ * The media file a tool_call read or saved: a Read's `detail.filePath`, or the `filename`,
+ * `filePath` or `path` input of a screenshot tool. Null when there is none.
+ */
+export function toolCallSourcePath(item: TimelineItem): string | null {
+  const detail = item.detail as { type?: string; filePath?: unknown; input?: unknown } | undefined;
+  if (detail?.type === "read") {
+    return typeof detail.filePath === "string" && MEDIA_EXT.test(detail.filePath) ? detail.filePath : null;
+  }
+  if (typeof item.name !== "string" || !/screenshot/i.test(item.name)) return null;
+  const input = detail?.input;
+  if (!input || typeof input !== "object") return null;
+  for (const key of ["filename", "filePath", "path"]) {
+    const value = (input as Record<string, unknown>)[key];
+    if (typeof value === "string" && MEDIA_EXT.test(value)) return value;
+  }
+  return null;
+}
+
+/**
  * Links each attachments copy to the real image files the agent read just before it. The daemon
  * pushes the tool_call, then one assistant_message per image it copied. For the message that
  * first mentions a copy, the run of tool_call entries before it (skipping other copy messages
@@ -58,9 +77,9 @@ export function materializedFrom(
     while (i >= 0 && copiesIn(entries[i].item, cwd, home).length > 0) i--;
     const sources: string[] = [];
     for (; i >= 0 && entries[i].item.type === "tool_call"; i--) {
-      const detail = entries[i].item.detail as { type?: string; filePath?: string } | undefined;
-      if (detail?.type !== "read" || !detail.filePath || !MEDIA_EXT.test(detail.filePath)) continue;
-      const n = normalize(detail.filePath, cwd, home);
+      const path = toolCallSourcePath(entries[i].item);
+      if (!path) continue;
+      const n = normalize(path, cwd, home);
       if (n?.kind === "file" && !isAttachmentCopy(n.src) && !sources.includes(n.src)) sources.unshift(n.src);
     }
     if (sources.length > 0) for (const copy of copies) links.set(copy, sources);

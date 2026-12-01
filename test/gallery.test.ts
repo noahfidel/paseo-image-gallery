@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -261,5 +261,80 @@ describe("readChunk", () => {
     await expect(readChunk({ path: png, offset: 0, length: 1 })).rejects.toThrow();
     await expect(readImage({ path: video })).rejects.toThrow("Unsupported image type");
     expect(VIDEO_CHUNK_BYTES).toBe(4 * 1024 * 1024);
+  });
+});
+
+describe("listImages attachments copies", () => {
+  const bytesA = Buffer.from("original bytes");
+  const bytesB = Buffer.from("rewritten bytes!");
+  const read = (filePath: string) => ({ type: "tool_call", name: "Read", detail: { type: "read", filePath } });
+  const copyMessage = (copy: string) => ({ type: "assistant_message", text: `\n\n![Image](file://${copy})\n\n` });
+  const timeline = (items: unknown[]) =>
+    items.map((item, i) => ({ timestamp: `2026-01-01T00:00:0${i}Z`, item }));
+
+  async function setup() {
+    const dir = await mkdtemp(join(tmpdir(), "gallery-copies-"));
+    const attach = join(dir, "paseo-attachments-test");
+    await mkdir(attach);
+    return { dir, shot: join(dir, "shot.png"), copy: join(attach, "9e342c7f.png") };
+  }
+  const overwrite = async (path: string, bytes: Buffer) => {
+    await writeFile(path, bytes);
+    await utimes(path, new Date(5_000_000), new Date(5_000_000));
+  };
+  const list = async (dir: string, items: unknown[]) =>
+    (await listImages({ workspaceId: "w" }, multiContext(timeline(items), dir))).images;
+
+  it("hides the copy of a Read file that was overwritten afterwards", async () => {
+    const { dir, shot, copy } = await setup();
+    await writeFile(shot, bytesA);
+    await writeFile(copy, bytesA);
+    await overwrite(shot, bytesB);
+    const images = await list(dir, [read(shot), copyMessage(copy)]);
+    expect(images.map((i) => [i.src, i.hash])).toEqual([[shot, sha1(bytesB)]]);
+  });
+
+  it("keeps the copy when the Read file no longer exists", async () => {
+    const { dir, shot, copy } = await setup();
+    await writeFile(copy, bytesA);
+    const images = await list(dir, [read(shot), copyMessage(copy)]);
+    expect(images.map((i) => i.src)).toEqual([copy]);
+  });
+
+  it("falls back to content hash when no source was recorded", async () => {
+    const { dir, shot, copy } = await setup();
+    await writeFile(shot, bytesA);
+    await writeFile(copy, bytesA);
+    const items = [{ type: "user_message", text: "show it" }, copyMessage(copy), { type: "assistant_message", text: `saved ${shot}` }];
+    expect((await list(dir, items)).map((i) => i.src)).toEqual([shot]);
+  });
+
+  it("keeps both when no source was recorded and the bytes differ", async () => {
+    const { dir, shot, copy } = await setup();
+    await writeFile(shot, bytesB);
+    await writeFile(copy, bytesA);
+    const items = [{ type: "user_message", text: "show it" }, copyMessage(copy), { type: "assistant_message", text: `saved ${shot}` }];
+    expect((await list(dir, items)).map((i) => i.src).sort()).toEqual([copy, shot].sort());
+  });
+
+  it("hides the copy of a screenshot saved to a filename that was overwritten", async () => {
+    const { dir, shot, copy } = await setup();
+    await writeFile(shot, bytesA);
+    await writeFile(copy, bytesA);
+    await overwrite(shot, bytesB);
+    const call = {
+      type: "tool_call",
+      name: "mcp__playwright__browser_take_screenshot",
+      detail: { type: "unknown", input: { filename: shot } },
+    };
+    const images = await list(dir, [call, copyMessage(copy)]);
+    expect(images.map((i) => [i.src, i.hash])).toEqual([[shot, sha1(bytesB)]]);
+  });
+
+  it("keeps the copy of a Paseo browser screenshot that names no file", async () => {
+    const { dir, copy } = await setup();
+    await writeFile(copy, bytesA);
+    const call = { type: "tool_call", name: "mcp__paseo__browser_screenshot", detail: { type: "unknown", input: { browserId: "b1" } } };
+    expect((await list(dir, [call, copyMessage(copy)])).map((i) => i.src)).toEqual([copy]);
   });
 });
